@@ -1,0 +1,12 @@
+setStages([
+  {
+    "venue": "Newtown Park Function Room",
+    "room": "Newtown Park Function Room",
+    "stages": ["Black", "White"]
+  }
+]);
+
+selectActivityCode("333-r1");
+clearGroups();
+// TODO print what stages and times for what after doing this
+setGroups(7);
