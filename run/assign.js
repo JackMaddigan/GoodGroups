@@ -33,6 +33,28 @@ export function peopleIn(wcif, roundId) {
   return wcif.persons.filter((p) => registeredFor(p, event));
 }
 
+function competitorsInGroup(wcif, { round, group, stage, room }) {
+  const code = `${round}-g${group}`;
+  const ids = new Set(
+    allRooms(wcif)
+      .filter((r) => !room || r.room.name === room)
+      .flatMap((r) => r.room.activities)
+      .flatMap((a) => a.childActivities)
+      .filter((g) => g.activityCode === code)
+      .filter((g) => !stage || g.name.endsWith(`, ${stage} ${group}`))
+      .map((g) => g.id),
+  );
+  if (!ids.size) {
+    const where = [room, stage].filter(Boolean).join(', ');
+    throw new Error(`there's no group ${code}${where ? ` in ${where}` : ''}`);
+  }
+  return wcif.persons.filter((p) =>
+    p.assignments?.some(
+      (a) => a.assignmentCode === 'competitor' && ids.has(a.activityId),
+    ),
+  );
+}
+
 // Events ranked by single rather than average
 export const BY_SINGLE = ['333bf', '444bf', '555bf', '333mbf'];
 
@@ -159,6 +181,22 @@ export function assign(wcif, roomDefs, cmd, teams) {
     chosen.forEach((p) => named.add(p));
   }
 
+  // Competitors in particular groups of another round. Those not in this round
+  // are skipped without a warning.
+  const fromGroups = new Set();
+  for (const source of cmd.fromGroups ?? []) {
+    const found = competitorsInGroup(wcif, source);
+    if (!found.length) {
+      notes.add(
+        `nobody is competing in ${source.round}-g${source.group}${source.stage ? ` on ${source.stage}` : ''}`,
+      );
+    }
+    for (const p of found) {
+      if (!named.has(p)) fromGroups.add(p);
+    }
+  }
+  fromGroups.forEach((p) => named.add(p));
+
   // "limit" keeps only some of a list that is in speed order
   const pick = (list) => {
     if (!cmd.limit) return [...list];
@@ -196,9 +234,11 @@ export function assign(wcif, roomDefs, cmd, teams) {
     competing(p).some((a) => roundIds.has(a.activityId));
 
   for (const p of named) {
-    if (!rank.has(p)) notes.add(`${p.name} isn't in ${cmd.round}`);
+    if (!rank.has(p) && !fromGroups.has(p))
+      notes.add(`${p.name} isn't in ${cmd.round}`);
   }
-  const anyone = !from && !cmd.people && !cmd.teams && !cmd.seeds;
+  const anyone =
+    !from && !cmd.people && !cmd.teams && !cmd.seeds && !cmd.fromGroups;
   // Placed people are only moved if listed. A team or seed range doesn't move
   // someone an earlier line already put somewhere by name, team or seed.
   const people = pick(

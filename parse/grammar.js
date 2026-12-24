@@ -135,11 +135,25 @@ const roundRules = [
       const teams = [];
       const people = [];
       const seeds = [];
+      const fromGroups = [];
       for (const item of list(rest)) {
         const seed = item.match(
           /^(?:(top|bottom) (\d+)|seeds (\d+)-(\d+))( by pr)?$/,
         );
-        if (seed) {
+        // e.g. 777-r1-g1, 777-r1-g1/Black or 777-r1-g1/Side Hall/Black
+        const source = item.match(/^(\w+-r\d+)-g(\d+)(?:\/(.+))?$/);
+        if (source) {
+          const [, sourceRound, group, path] = source;
+          const parts = path ? path.split('/').map((s) => s.trim()) : [];
+          if (parts.length > 2) fail(node, 'write it as 777-r1-g1/Room/Stage');
+          const stage = parts.pop();
+          fromGroups.push({
+            round: sourceRound,
+            group: Number(group),
+            stage,
+            room: parts[0],
+          });
+        } else if (seed) {
           const [, end, count, first, last, byPr] = seed;
           const range = {
             first: Number(first ?? 1),
@@ -176,6 +190,7 @@ const roundRules = [
         ...(teams.length && { teams }),
         ...(people.length && { people }),
         ...(seeds.length && { seeds }),
+        ...(fromGroups.length && { fromGroups }),
         ...(max && {
           limit: { count: Number(max[1]), mode: max[2] ?? 'random' },
         }),
