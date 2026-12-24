@@ -4,8 +4,9 @@ import readline from 'node:readline/promises';
 import { parseTree } from './parse/tree.js';
 import { parseCommands } from './parse/grammar.js';
 import { run } from './run/index.js';
-import { allRooms } from './wcif.js';
 import { getWcif, patchWcif } from './wca.js';
+import { writePreview } from './preview.js';
+import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
 const push = args.includes('--push');
@@ -37,72 +38,6 @@ async function confirm(question) {
   return answer.trim().toLowerCase() === 'y';
 }
 
-function preview(wcif, commands) {
-  const rounds = new Set(commands.map((c) => c.round));
-  for (const { room, timeZone } of allRooms(wcif)) {
-    const format = (t) =>
-      new Date(t).toLocaleString('en-NZ', {
-        timeZone,
-        weekday: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    const groups = room.activities
-      .filter((a) => rounds.has(a.activityCode))
-      .flatMap((a) => a.childActivities);
-    if (!groups.length) continue;
-    console.log(`\n${room.name}`);
-    const stationed = commands.some((c) => c.type === 'stations');
-    const count = (group, code) =>
-      wcif.persons.filter((p) =>
-        p.assignments?.some(
-          (a) => a.activityId === group.id && a.assignmentCode === code,
-        ),
-      ).length;
-    // Any other staff codes get a column named after the code
-    const standard = ['judge', 'scrambler', 'runner', 'dataentry'].map(
-      (r) => `staff-${r}`,
-    );
-    const ids = new Set(groups.map((g) => g.id));
-    const custom = new Set(
-      wcif.persons
-        .flatMap((p) => p.assignments ?? [])
-        .filter(
-          (a) => ids.has(a.activityId) && a.assignmentCode.startsWith('staff-'),
-        )
-        .map((a) => a.assignmentCode)
-        .filter((code) => !standard.includes(code)),
-    );
-    console.table(
-      groups.map((g) => ({
-        name: g.name,
-        start: format(g.startTime),
-        end: format(g.endTime),
-        competitors: count(g, 'competitor'),
-        scramblers: count(g, 'staff-scrambler'),
-        judges: count(g, 'staff-judge'),
-        runners: count(g, 'staff-runner'),
-        data: count(g, 'staff-dataentry'),
-        ...Object.fromEntries(
-          [...custom].map((code) => [code, count(g, code)]),
-        ),
-      })),
-    );
-    if (!stationed) continue;
-    for (const g of groups) {
-      const list = wcif.persons
-        .flatMap((p) =>
-          (p.assignments ?? [])
-            .filter((a) => a.activityId === g.id && a.stationNumber)
-            .map((a) => ({ name: p.name, station: a.stationNumber })),
-        )
-        .sort((a, b) => a.station - b.station)
-        .map((c) => `${c.station}. ${c.name}`);
-      console.log(`${g.name}: ${list.join(', ')}`);
-    }
-  }
-}
-
 try {
   if (!codePath)
     throw new Error('Usage: node cli.js <file.gg> [--push] [--offline]');
@@ -122,7 +57,6 @@ try {
 
   const { wcif, warnings } = run(original, program);
   write('working_wcif.json', wcif);
-  preview(wcif, program.commands);
   warnings.forEach((w) => console.warn(w));
 
   // Only what changed gets sent
@@ -135,6 +69,9 @@ try {
     changed.push(key);
   }
   write('writing.json', body);
+  const previewPath = fileURLToPath(new URL('./preview.txt', import.meta.url));
+  writePreview(previewPath, wcif, { warnings, changed });
+  console.log(`Preview written to ${previewPath}`);
   const people = body.persons ? ` (${body.persons.length} people)` : '';
   console.log(`Changed: ${changed.join(', ') || 'nothing'}${people}`);
 

@@ -113,8 +113,9 @@ const roundRules = [
     (node, [args = ''], { round, result }) => {
       noChildren(node);
       let rest = args;
-      let on, order, as, groups;
+      let on, order, as, groups, limit;
       [rest, on] = peel(rest, 'on');
+      [rest, limit] = peel(rest, 'limit');
       [rest, order = 'random'] = peel(rest, 'order');
       [rest, as = 'competitor'] = peel(rest, 'as');
       [rest, groups] = peel(rest, 'to groups?');
@@ -133,12 +134,33 @@ const roundRules = [
       const from = [];
       const teams = [];
       const people = [];
+      const seeds = [];
       for (const item of list(rest)) {
-        if (item.split(/\s+/).every((word) => ROUND.test(word)))
+        const seed = item.match(
+          /^(?:(top|bottom) (\d+)|seeds (\d+)-(\d+))( by pr)?$/,
+        );
+        if (seed) {
+          const [, end, count, first, last, byPr] = seed;
+          const range = {
+            first: Number(first ?? 1),
+            last: Number(last ?? count),
+          };
+          if (range.first < 1 || range.last < range.first)
+            fail(node, 'bad seed range');
+          seeds.push({
+            ...range,
+            fromEnd: end === 'bottom',
+            byPr: Boolean(byPr),
+          });
+        } else if (item.split(/\s+/).every((word) => ROUND.test(word)))
           from.push(...item.split(/\s+/));
         else if (item.startsWith('team ')) teams.push(item.slice(5).trim());
         else people.push(item);
       }
+
+      const max = limit?.match(/^([1-9]\d*)(?: (fastest|slowest|random))?$/);
+      if (limit && !max)
+        fail(node, 'write it as "limit 12" or "limit 12 fastest"');
 
       const numbers = groups && words(groups).map(Number);
       if (numbers?.some((n) => !Number.isInteger(n) || n < 1)) {
@@ -153,6 +175,10 @@ const roundRules = [
         ...(from.length && { from }),
         ...(teams.length && { teams }),
         ...(people.length && { people }),
+        ...(seeds.length && { seeds }),
+        ...(max && {
+          limit: { count: Number(max[1]), mode: max[2] ?? 'random' },
+        }),
         ...(numbers && { groups: numbers }),
         ...(on && { on: list(on) }),
       });

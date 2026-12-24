@@ -9,20 +9,25 @@ const registeredFor = (p, event) =>
   p.registration.isCompeting !== false &&
   p.registration.eventIds.includes(event);
 
-// Who is in a round. Once it's opened, its results list everyone in it
-// (with no times yet). Before that, only round 1 is known, from registrations.
+const findRound = (wcif, roundId) =>
+  wcif.events
+    ?.find((e) => e.id === roundId.split('-r')[0])
+    ?.rounds.find((r) => r.id === roundId);
+
+// Who is in a round. Once it's opened, its results list everyone in it (with no
+// times yet). Before that, it's only known for rounds filled from registrations:
+// round 1, and the second round of a dual round.
 export function peopleIn(wcif, roundId) {
   const [event, number] = roundId.split('-r');
-  const round = wcif.events
-    ?.find((e) => e.id === event)
-    ?.rounds.find((r) => r.id === roundId);
+  const round = findRound(wcif, roundId);
   if (!round) throw new Error(`there's no round ${roundId}`);
 
   if (round.results?.length) {
     const ids = new Set(round.results.map((r) => r.personId));
     return wcif.persons.filter((p) => ids.has(p.registrantId));
   }
-  if (number !== '1') {
+  const source = round.participationRuleset?.participationSource?.type;
+  if (number !== '1' && source !== 'registrations') {
     throw new Error(`${roundId} has no competitors yet, has it been opened?`);
   }
   return wcif.persons.filter((p) => registeredFor(p, event));
@@ -31,41 +36,56 @@ export function peopleIn(wcif, roundId) {
 // Events ranked by single rather than average
 export const BY_SINGLE = ['333bf', '444bf', '555bf', '333mbf'];
 
-// Returns a sort function, fastest first. Round 1 uses personal bests,
-// later rounds use the previous round's results.
-export function bySpeed(wcif, roundId) {
+// Returns a sort function, fastest first. Later rounds use results from the
+// round(s) they are filled from. Round 1, or no results yet, uses personal bests.
+export function bySpeed(wcif, roundId, pbOnly = false) {
   const [event, number] = roundId.split('-r');
   const single = BY_SINGLE.includes(event);
   const valid = (n) => (n > 0 ? n : Infinity); // DNF, DNS and missing go last
+  const compareKeys = (x, y) =>
+    x[0] !== y[0]
+      ? x[0] < y[0]
+        ? -1
+        : 1
+      : x[1] !== y[1]
+        ? x[1] < y[1]
+          ? -1
+          : 1
+        : 0;
 
-  let keyFor;
-  if (number === '1') {
-    const pb = (p, type) => {
-      const found = p.personalBests?.find(
-        (b) => b.eventId === event && b.type === type,
-      );
-      return found?.value ?? found?.best; // "value" in WCIF 2, "best" before
-    };
-    keyFor = (p) => [pb(p, single ? 'single' : 'average'), pb(p, 'single')];
-  } else {
-    const previousId = `${event}-r${number - 1}`;
-    const results = wcif.events
-      .find((e) => e.id === event)
-      .rounds.find((r) => r.id === previousId)?.results;
-    const byPerson = new Map(results?.map((r) => [r.personId, r]));
-    keyFor = (p) => {
-      const r = byPerson.get(p.registrantId);
-      return [single ? r?.best : r?.average, r?.best];
-    };
+  const pb = (p, type) => {
+    const found = p.personalBests?.find(
+      (b) => b.eventId === event && b.type === type,
+    );
+    return found?.value ?? found?.best; // "value" in WCIF 2, "best" before
+  };
+  let keyFor = (p) =>
+    [pb(p, single ? 'single' : 'average'), pb(p, 'single')].map(valid);
+
+  if (!pbOnly && number !== '1') {
+    const source = findRound(wcif, roundId)?.participationRuleset
+      ?.participationSource;
+    const ids =
+      source?.type === 'linkedRounds'
+        ? source.roundIds
+        : source?.type === 'round'
+          ? [source.roundId]
+          : [`${event}-r${number - 1}`];
+    const byPerson = new Map(); // best key across those rounds
+    for (const id of ids) {
+      for (const r of findRound(wcif, id)?.results ?? []) {
+        const key = [single ? r.best : r.average, r.best].map(valid);
+        const old = byPerson.get(r.personId);
+        if (!old || compareKeys(key, old) < 0) byPerson.set(r.personId, key);
+      }
+    }
+    if ([...byPerson.values()].some((key) => key[1] < Infinity)) {
+      keyFor = (p) => byPerson.get(p.registrantId) ?? [Infinity, Infinity];
+    }
   }
 
   // The second value (single) separates people without an average
-  return (a, b) => {
-    const [x, y] = [keyFor(a).map(valid), keyFor(b).map(valid)];
-    if (x[0] !== y[0]) return x[0] < y[0] ? -1 : 1;
-    if (x[1] !== y[1]) return x[1] < y[1] ? -1 : 1;
-    return 0;
-  };
+  return (a, b) => compareKeys(keyFor(a), keyFor(b));
 }
 
 const overlaps = (a, b) =>
@@ -122,22 +142,48 @@ export function assign(wcif, roomDefs, cmd, teams) {
       throw new Error(`there's no group ${n}`);
   }
 
-  if (cmd.as !== 'competitor') {
-    const staffers = new Set([
-      ...named,
-      ...(cmd.from ?? []).flatMap((r) => peopleIn(wcif, r)),
-    ]);
-    if (!staffers.size) throw new Error('say who to assign as staff');
-    return [
-      ...notes,
-      ...assignStaff(wcif, slots, staffers, CODES[cmd.as] ?? cmd.as),
-    ];
-  }
-
   const everyone = peopleIn(wcif, cmd.round).sort(bySpeed(wcif, cmd.round));
   const rank = new Map(everyone.map((p, i) => [p, i]));
 
-  // Count who is already in each slot, and who is already in this round
+  // Seeds are positions in the round, 1 being the fastest
+  const byName = new Set(
+    (cmd.people ?? []).map((text) => findPerson(wcif, text)),
+  );
+  for (const { first, last, fromEnd, byPr } of cmd.seeds ?? []) {
+    const seeded = byPr
+      ? [...everyone].sort(bySpeed(wcif, cmd.round, true))
+      : everyone;
+    const chosen = fromEnd
+      ? seeded.slice(-last)
+      : seeded.slice(first - 1, last);
+    chosen.forEach((p) => named.add(p));
+  }
+
+  // "limit" keeps only some of a list that is in speed order
+  const pick = (list) => {
+    if (!cmd.limit) return [...list];
+    const { count, mode } = cmd.limit;
+    if (mode === 'fastest') return list.slice(0, count);
+    if (mode === 'slowest') return list.slice(-count);
+    return shuffle([...list])
+      .slice(0, count)
+      .sort((a, b) => rank.get(a) - rank.get(b));
+  };
+
+  const from = cmd.from && new Set(cmd.from.flatMap((r) => peopleIn(wcif, r)));
+
+  if (cmd.as !== 'competitor') {
+    const staffers = [...new Set([...named, ...(from ?? [])])].sort(
+      (a, b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity),
+    );
+    if (!staffers.length) throw new Error('say who to assign as staff');
+    return [
+      ...notes,
+      ...assignStaff(wcif, slots, pick(staffers), CODES[cmd.as] ?? cmd.as),
+    ];
+  }
+
+  // Who is already in this round
   const roundIds = new Set(
     allRooms(wcif)
       .flatMap(({ room }) => room.activities)
@@ -146,45 +192,35 @@ export function assign(wcif, roomDefs, cmd, teams) {
   );
   const competing = (p) =>
     (p.assignments ?? []).filter((a) => a.assignmentCode === 'competitor');
-  const placed = new Set();
+  const inThisRound = (p) =>
+    competing(p).some((a) => roundIds.has(a.activityId));
 
-  // Listed people are moved, so drop their current place in this round first.
-  // A team doesn't move someone an earlier line already put somewhere.
-  const byName = new Set(
-    (cmd.people ?? []).map((text) => findPerson(wcif, text)),
-  );
   for (const p of named) {
-    if (!everyone.includes(p)) {
-      notes.add(`${p.name} isn't in ${cmd.round}`);
-      continue;
-    }
-    const inRound = competing(p).some((x) => roundIds.has(x.activityId));
-    if (inRound && pinned.has(pinKey(p)) && !byName.has(p)) {
-      placed.add(p);
-      continue;
-    }
+    if (!rank.has(p)) notes.add(`${p.name} isn't in ${cmd.round}`);
+  }
+  const anyone = !from && !cmd.people && !cmd.teams && !cmd.seeds;
+  // Placed people are only moved if listed. A team or seed range doesn't move
+  // someone an earlier line already put somewhere by name, team or seed.
+  const people = pick(
+    everyone.filter((p) => {
+      if (!(anyone || named.has(p) || from?.has(p))) return false;
+      if (!inThisRound(p)) return true;
+      return named.has(p) && (byName.has(p) || !pinned.has(pinKey(p)));
+    }),
+  );
+  for (const p of people) {
     p.assignments = (p.assignments ?? []).filter(
-      (x) => !(x.assignmentCode === 'competitor' && roundIds.has(x.activityId)),
+      (a) => !(a.assignmentCode === 'competitor' && roundIds.has(a.activityId)),
     );
   }
-  for (const slot of slots) {
-    slot.count = 0;
-  }
+
+  for (const slot of slots) slot.count = 0;
   for (const p of everyone) {
     for (const a of competing(p)) {
-      if (roundIds.has(a.activityId)) placed.add(p);
       const slot = slots.find((s) => s.activity.id === a.activityId);
-      if (slot) {
-        slot.count++;
-      }
+      if (slot) slot.count++;
     }
   }
-
-  const from = cmd.from && new Set(cmd.from.flatMap((r) => peopleIn(wcif, r)));
-  const anyone = !from && !cmd.people && !cmd.teams;
-  const people = everyone.filter(
-    (p) => !placed.has(p) && (anyone || named.has(p) || from?.has(p)),
-  );
 
   // Times each person is already competing elsewhere
   const activityById = new Map();
@@ -258,7 +294,7 @@ export function assign(wcif, roomDefs, cmd, teams) {
       stationNumber: null,
     });
   }
-  for (const p of named) pinned.add(pinKey(p));
+  for (const p of people) if (named.has(p)) pinned.add(pinKey(p));
 
   // People this line placed automatically, who may be swapped around
   const movable = new Set(

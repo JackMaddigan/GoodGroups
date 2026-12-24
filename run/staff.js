@@ -2,6 +2,11 @@ import { allRooms, CODES, teamMembers } from '../wcif.js';
 import { targets } from './make.js';
 import { peopleIn, BY_SINGLE } from './assign.js';
 
+// Scrambler score weights: how much past scrambling and overall load count
+// against being faster than the rest of the round
+const SCRAMBLE_WEIGHT = 0.5;
+const LOAD_WEIGHT = 0.25;
+
 const eventOf = (activity) => activity.activityCode.split('-')[0];
 const stageOf = (group) => group.name.replace(/ \d+$/, '');
 const overlaps = (a, b) =>
@@ -82,14 +87,33 @@ export function staff(wcif, roomDefs, cmd, teams) {
   const inRound = new Set(peopleIn(wcif, cmd.round));
 
   const limit = cmd.scramblerLimit;
-  const canScramble = (p) => {
-    if (!limit) return true;
-    const type = BY_SINGLE.includes(limit.event) ? 'single' : 'average';
+  const speedEvent = limit?.event ?? event;
+  const timeOf = (p) => {
+    const type = BY_SINGLE.includes(speedEvent) ? 'single' : 'average';
     const pb = p.personalBests?.find(
-      (b) => b.eventId === limit.event && b.type === type,
+      (b) => b.eventId === speedEvent && b.type === type,
     );
     const best = pb?.value ?? pb?.best;
-    return best > 0 && best < limit.seconds * 100;
+    return best > 0 ? best : undefined;
+  };
+  const canScramble = (p) => !limit || timeOf(p) < limit.seconds * 100;
+
+  const times = [...inRound]
+    .map(timeOf)
+    .filter(Boolean)
+    .sort((a, b) => a - b);
+  const median = times[Math.floor(times.length / 2)];
+  // Higher is better: fast for this round, without having scrambled much
+  const scramblerScore = (p) => {
+    const time = timeOf(p);
+    const skill = time && median ? Math.max((median - time) / median, -1) : -1;
+    const scrambled = jobs(p, (code) => code === 'staff-scrambler');
+    const judged = jobs(p, (code) => code === 'staff-judge');
+    return (
+      skill -
+      SCRAMBLE_WEIGHT * (scrambled / (scrambled + judged + 1)) -
+      LOAD_WEIGHT * Math.min(ratio(p), 2)
+    );
   };
 
   // Returns a test for whether a person can come from this source
@@ -138,18 +162,26 @@ export function staff(wcif, roomDefs, cmd, teams) {
           (p) => !excluded.has(p) && match(p) && isFree(p, group.activity),
         )
         .sort(fairness);
-      for (const p of pool) {
-        // scramblers are filled first, as fewer people can do it
-        const role = [...roles]
-          .sort((a, b) => (b === 'scramblers') - (a === 'scramblers'))
-          .find((r) => need[r] > 0 && (r !== 'scramblers' || canScramble(p)));
-        if (!role) continue;
+      const give = (p, role) => {
         p.assignments.push({
           activityId: group.activity.id,
           assignmentCode: CODES[role] ?? role,
           stationNumber: null,
         });
         need[role]--;
+      };
+      // scramblers are chosen first, as fewer people can do it
+      const scramblers = pool
+        .filter(canScramble)
+        .map((p) => ({ p, score: scramblerScore(p) }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, need.scramblers ?? 0)
+        .map(({ p }) => p);
+      scramblers.forEach((p) => give(p, 'scramblers'));
+      for (const p of pool) {
+        if (scramblers.includes(p)) continue;
+        const role = roles.find((r) => r !== 'scramblers' && need[r] > 0);
+        if (role) give(p, role);
       }
     }
     const short = roles

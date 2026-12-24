@@ -35,7 +35,7 @@ round 333bf-r1
 
 round skewb-r1
   make 2 groups
-  assign order balanced
+  assign order slowest
   stations random
   staff 2 scramblers 10 judges
     from previous group
@@ -44,6 +44,34 @@ round skewb-r1
     scramblers under 8s
 
 round fto-r1
+  make 2 groups
+  assign order balanced
+  stations random
+  staff 2 scramblers 10 judges
+    from previous group
+    not from team core
+
+round 333-r2
+  make 3 groups
+  assign order balanced
+  stations random 
+  staff 2 scramblers 10 judges
+    from previous group
+    not from team core
+    not from newcomers
+    scramblers under 15s
+  
+round 222-r2
+  make 3 groups
+  assign order balanced
+  stations random
+  staff 2 scramblers 10 judges
+    from previous group
+    not from team core
+    not from newcomers
+    scramblers under 5s
+
+round fto-r2
   make 2 groups
   assign order balanced
   stations random
