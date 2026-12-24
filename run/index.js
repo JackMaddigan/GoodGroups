@@ -3,8 +3,9 @@ import { make } from './make.js';
 import { assign } from './assign.js';
 import { staff } from './staff.js';
 import { stations } from './stations.js';
+import { clear } from './clear.js';
 
-const runners = { make, assign, staff, stations };
+const runners = { make, assign, staff, stations, clear };
 
 // Runs every command on a copy, so a failure leaves nothing half done
 export function run(original, { rooms, teams, commands }) {

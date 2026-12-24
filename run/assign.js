@@ -1,5 +1,8 @@
-import { allRooms } from '../wcif.js';
+import { allRooms, CODES, findPerson, teamMembers } from '../wcif.js';
 import { targets } from './make.js';
+
+// People already placed by name or team in this run, per copy of the WCIF
+const pins = new WeakMap();
 
 const registeredFor = (p, event) =>
   p.registration?.status === 'accepted' &&
@@ -37,9 +40,12 @@ export function bySpeed(wcif, roundId) {
 
   let keyFor;
   if (number === '1') {
-    const pb = (p, type) =>
-      p.personalBests?.find((b) => b.eventId === event && b.type === type)
-        ?.best;
+    const pb = (p, type) => {
+      const found = p.personalBests?.find(
+        (b) => b.eventId === event && b.type === type,
+      );
+      return found?.value ?? found?.best; // "value" in WCIF 2, "best" before
+    };
     keyFor = (p) => [pb(p, single ? 'single' : 'average'), pb(p, 'single')];
   } else {
     const previousId = `${event}-r${number - 1}`;
@@ -74,7 +80,22 @@ function shuffle(items) {
   return items;
 }
 
-export function assign(wcif, roomDefs, cmd) {
+export function assign(wcif, roomDefs, cmd, teams) {
+  const notes = new Set();
+  if (!pins.has(wcif)) pins.set(wcif, new Set());
+  const pinned = pins.get(wcif);
+  const pinKey = (p) => `${cmd.round}:${p.registrantId}`;
+  // People listed by name, WCA ID or team
+  const named = new Set([
+    ...(cmd.people ?? []).map((text) => {
+      const person = findPerson(wcif, text);
+      if (!person) throw new Error(`nobody called "${text}"`);
+      return person;
+    }),
+    ...(cmd.teams ?? []).flatMap((name) =>
+      teamMembers(wcif, teams, name, notes),
+    ),
+  ]);
   const event = cmd.round.split('-')[0];
 
   // One slot per group and stage
@@ -101,6 +122,18 @@ export function assign(wcif, roomDefs, cmd) {
       throw new Error(`there's no group ${n}`);
   }
 
+  if (cmd.as !== 'competitor') {
+    const staffers = new Set([
+      ...named,
+      ...(cmd.from ?? []).flatMap((r) => peopleIn(wcif, r)),
+    ]);
+    if (!staffers.size) throw new Error('say who to assign as staff');
+    return [
+      ...notes,
+      ...assignStaff(wcif, slots, staffers, CODES[cmd.as] ?? cmd.as),
+    ];
+  }
+
   const everyone = peopleIn(wcif, cmd.round).sort(bySpeed(wcif, cmd.round));
   const rank = new Map(everyone.map((p, i) => [p, i]));
 
@@ -114,9 +147,28 @@ export function assign(wcif, roomDefs, cmd) {
   const competing = (p) =>
     (p.assignments ?? []).filter((a) => a.assignmentCode === 'competitor');
   const placed = new Set();
+
+  // Listed people are moved, so drop their current place in this round first.
+  // A team doesn't move someone an earlier line already put somewhere.
+  const byName = new Set(
+    (cmd.people ?? []).map((text) => findPerson(wcif, text)),
+  );
+  for (const p of named) {
+    if (!everyone.includes(p)) {
+      notes.add(`${p.name} isn't in ${cmd.round}`);
+      continue;
+    }
+    const inRound = competing(p).some((x) => roundIds.has(x.activityId));
+    if (inRound && pinned.has(pinKey(p)) && !byName.has(p)) {
+      placed.add(p);
+      continue;
+    }
+    p.assignments = (p.assignments ?? []).filter(
+      (x) => !(x.assignmentCode === 'competitor' && roundIds.has(x.activityId)),
+    );
+  }
   for (const slot of slots) {
     slot.count = 0;
-    slot.rankSum = 0;
   }
   for (const p of everyone) {
     for (const a of competing(p)) {
@@ -124,14 +176,14 @@ export function assign(wcif, roomDefs, cmd) {
       const slot = slots.find((s) => s.activity.id === a.activityId);
       if (slot) {
         slot.count++;
-        slot.rankSum += rank.get(p);
       }
     }
   }
 
   const from = cmd.from && new Set(cmd.from.flatMap((r) => peopleIn(wcif, r)));
+  const anyone = !from && !cmd.people && !cmd.teams;
   const people = everyone.filter(
-    (p) => !placed.has(p) && (!from || from.has(p)),
+    (p) => !placed.has(p) && (anyone || named.has(p) || from?.has(p)),
   );
 
   // Times each person is already competing elsewhere
@@ -163,7 +215,7 @@ export function assign(wcif, roomDefs, cmd) {
   if (cmd.order === 'slowest') people.reverse();
   if (cmd.order === 'random') shuffle(people);
 
-  const warnings = [];
+  const warnings = [...notes];
   if (from && !everyone.some((p) => from.has(p))) {
     warnings.push(`nobody from ${cmd.from.join(', ')} is in ${cmd.round}`);
   }
@@ -183,16 +235,22 @@ export function assign(wcif, roomDefs, cmd) {
         .reduce((a, b) => (b.quota > a.quota ? b : a));
       slot.quota--;
     } else {
-      // smallest slot; on a tie, balanced gives it to the one with the faster people
+      // the smallest slot. On a tie, balanced deals from the last group
+      // backwards, visiting every group before moving to its next stage.
       const min = Math.min(...free.map((s) => s.count));
       const tied = free.filter((s) => s.count === min);
+      const size = (group) =>
+        slots
+          .filter((s) => s.group === group)
+          .reduce((sum, s) => sum + s.count, 0);
       slot =
         cmd.order === 'random'
           ? shuffle(tied)[0]
-          : tied.reduce((a, b) => (b.rankSum < a.rankSum ? b : a));
+          : tied.sort(
+              (a, b) => size(a.group) - size(b.group) || b.group - a.group,
+            )[0];
     }
     slot.count++;
-    slot.rankSum += rank.get(p);
     p.assignments ??= [];
     p.assignments.push({
       activityId: slot.activity.id,
@@ -200,5 +258,133 @@ export function assign(wcif, roomDefs, cmd) {
       stationNumber: null,
     });
   }
+  for (const p of named) pinned.add(pinKey(p));
+
+  // People this line placed automatically, who may be swapped around
+  const movable = new Set(
+    people.filter((p) => !named.has(p) && !pinned.has(pinKey(p))),
+  );
+  return [...warnings, ...spreadDelegates(wcif, slots, movable, rank, isFree)];
+}
+
+// Manual staffing: every listed person gets the role in every selected group
+function assignStaff(wcif, slots, people, code) {
+  const byId = new Map();
+  const index = (x) => {
+    byId.set(x.id, x);
+    x.childActivities.forEach(index);
+  };
+  allRooms(wcif)
+    .flatMap(({ room }) => room.activities)
+    .forEach(index);
+
+  const warnings = [];
+  for (const p of people) {
+    for (const { activity } of slots) {
+      p.assignments ??= [];
+      const here = p.assignments.filter((x) => x.activityId === activity.id);
+      if (here.some((x) => x.assignmentCode === 'competitor')) {
+        warnings.push(
+          `${p.name} competes in ${activity.name}, not added as staff`,
+        );
+        continue;
+      }
+      // replaces any other staff role they had in this group
+      p.assignments = p.assignments.filter((x) => x.activityId !== activity.id);
+      if (
+        p.assignments.some(
+          (x) =>
+            byId.has(x.activityId) &&
+            overlaps(byId.get(x.activityId), activity),
+        )
+      ) {
+        warnings.push(`${p.name} is now double-booked during ${activity.name}`);
+      }
+      p.assignments.push({
+        activityId: activity.id,
+        assignmentCode: code,
+        stationNumber: null,
+      });
+    }
+  }
   return warnings;
+}
+
+// Keeps delegates from all competing at once, by swapping them into groups
+// that have none. The slowest are moved first, so the fastest keep their group.
+function spreadDelegates(wcif, slots, movable, rank, isFree) {
+  const delegates = wcif.persons.filter((p) => p.roles?.includes('delegate'));
+  if (delegates.length < 2) return [];
+
+  const byId = new Map();
+  const index = (x) => {
+    byId.set(x.id, x);
+    x.childActivities.forEach(index);
+  };
+  allRooms(wcif)
+    .flatMap(({ room }) => room.activities)
+    .forEach(index);
+
+  const competingAt = (activity) =>
+    delegates.filter((p) =>
+      p.assignments?.some(
+        (a) =>
+          a.assignmentCode === 'competitor' &&
+          byId.has(a.activityId) &&
+          overlaps(byId.get(a.activityId), activity),
+      ),
+    ).length;
+  const placeOf = (p) =>
+    p.assignments.find(
+      (a) =>
+        a.assignmentCode === 'competitor' &&
+        slots.some((s) => s.activity.id === a.activityId),
+    );
+  // Whether p could move from one place to another without a clash
+  const canMove = (p, from, slot) => {
+    const all = p.assignments;
+    p.assignments = all.filter((a) => a !== from);
+    const free = isFree(p, slot);
+    p.assignments = all;
+    return free;
+  };
+
+  const slowestFirst = delegates
+    .filter((p) => movable.has(p))
+    .sort((a, b) => rank.get(b) - rank.get(a));
+
+  for (const delegate of slowestFirst) {
+    const mine = placeOf(delegate);
+    if (!mine) continue;
+    const current = slots.find((s) => s.activity.id === mine.activityId);
+    const targets = slots
+      .filter(
+        (s) => competingAt(s.activity) <= competingAt(current.activity) - 2,
+      )
+      .filter((s) => canMove(delegate, mine, s))
+      .sort(
+        (a, b) =>
+          competingAt(a.activity) - competingAt(b.activity) ||
+          Math.abs(a.group - current.group) - Math.abs(b.group - current.group),
+      );
+    const target = targets[0];
+    if (!target) continue;
+
+    // Swap with the closest non-delegate in speed, so group sizes stay the same
+    const partner = [...movable]
+      .filter((p) => !delegates.includes(p))
+      .filter((p) => placeOf(p)?.activityId === target.activity.id)
+      .filter((p) => canMove(p, placeOf(p), current))
+      .sort(
+        (a, b) =>
+          Math.abs(rank.get(a) - rank.get(delegate)) -
+          Math.abs(rank.get(b) - rank.get(delegate)),
+      )[0];
+    if (partner) placeOf(partner).activityId = current.activity.id;
+    mine.activityId = target.activity.id;
+  }
+
+  return slots
+    .filter((s) => competingAt(s.activity) === delegates.length)
+    .map((s) => `every delegate is competing during ${s.activity.name}`);
 }

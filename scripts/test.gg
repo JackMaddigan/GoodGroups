@@ -1,0 +1,101 @@
+setStages([
+  {
+    "venue": "Newtown Park Function Room",
+    "room": "Newtown Park Function Room"
+    // "stages": ["Black", "White"]
+  }
+]);
+
+selectActivityCode("333-r1");
+clearGroups();
+// TODO print what stages and times for what after doing this
+setGroups(7);
+selectPersons(competingIn(["333-r1", "333mbf-r1"]));
+selectGroups([1, 2]);
+selectStages({
+  "venue": "Newtown Park Function Room",
+  "room": "Newtown Park Function Room",
+  "stages": ["Black", "White"]
+});
+
+// SCHEMA CHANGE
+const newtownPark = room("Newtown Park Function Room", {
+  stages: ["Black", "White"]
+});
+
+const _333r1 = round("333-r1", [newtownPark]);
+
+_333r1.clearGroups();
+_333r1.setGroups(7);
+_333r1.print();
+
+_333r1.assign({
+  people: competingIn(["333-r1", "333mbf-r1"]),
+  groups: [1, 2],
+  stages: ["Black", "White"],
+  as: "competitor"
+});
+
+_333r1.staffAfter({
+  scramblers: 2,
+  judges: 8,
+  canScramble: (p) => p.personalBests.some(
+    (pb) => pb.eventId === "333" && pb.type === "average" && pb.best < 2000 // under 20s
+  )
+});
+
+
+-------------
+
+# Newtown Park
+team core: 2015ABCD01, 2018EFGH02, Jane Smith
+team stream: 2015MACD01
+
+// Separately define rooms stages before actually doing stuff
+room Newtown Park Function Room
+  stages Black White
+room Side Room
+  stages Red
+
+round 333-r1 in Side Room on Red
+make 7 groups
+assign 333-r1 333mbf-r1 to groups 1 2 order balanced
+assign 333-r1 order balanced
+staff 2 scramblers 8 judges
+  from team core
+  from previous group
+  from last 2 events
+  from today
+  not from 333mbf-r1
+  scramblers under 20s
+stations seeded|reversed|random
+
+round 333bf-r1
+make 2 groups
+assign order fastfirst|slowfirst|balanced
+staff 10 judges
+  from previous group
+staff 2 scramblers
+  from team core
+stations seeded|reversed|random
+
+round 444-r1
+make 5 groups
+assign 333mbf-r1 to groups 1 order balanced
+assign order balanced
+staff 3 scramblers 20 judges
+  from previous group
+  from last 2 events
+  not from 333mbf-r1
+  scramblers under 60s
+staff 2 data
+  from team data
+stations seeded
+
+
+
+
+
+
+
+

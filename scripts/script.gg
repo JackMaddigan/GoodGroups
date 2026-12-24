@@ -1,0 +1,31 @@
+// node cli.js script.gg                # fetch and preview
+// node cli.js script.gg --push         # preview, then ask before uploading
+
+room Newtown Park Function Room
+  // stages Black, White
+
+competition NewtownNewEvent2027
+team data: 2020MADD02, Liam Wadek
+
+round 333-r1
+  clear groups                        // keeps the groups, clear groups also clears groups? clear assignments
+  make 3 groups
+  assign team data to groups 1 2           // team as competitors
+  assign Jack Maddigan to groups 2         // moves him there
+  assign order balanced
+  assign Liam Wadek to groups 3 as judge   // manual staffing
+  stations seeded
+
+
+// round 222-r1 // in Newtown Park Function Room on Black, White
+  // make 3 groups
+ // assign 333bf-r1 to groups 1, 2 order balanced
+  // assign order balanced
+  // staff 1 data
+    // from team data
+  // staff 2 scramblers 8 judges
+    // from previous group
+    // from last 2 events
+    // not from 333bf-r1
+    // scramblers under 20s
+  // stations seeded

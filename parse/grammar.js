@@ -75,6 +75,20 @@ const staffRules = [
     },
   ],
   [
+    /^not from newcomers$/,
+    (node, _, cmd) => {
+      noChildren(node);
+      cmd.excludeTeams.push('newcomers');
+    },
+  ],
+  [
+    /^not from team (.+)$/,
+    (node, [name], cmd) => {
+      noChildren(node);
+      cmd.excludeTeams.push(name);
+    },
+  ],
+  [
     /^not from (\w+-r\d+)$/,
     (node, [round], cmd) => {
       noChildren(node);
@@ -99,16 +113,33 @@ const roundRules = [
     (node, [args = ''], { round, result }) => {
       noChildren(node);
       let rest = args;
-      let on, order, groups;
+      let on, order, as, groups;
       [rest, on] = peel(rest, 'on');
       [rest, order = 'random'] = peel(rest, 'order');
+      [rest, as = 'competitor'] = peel(rest, 'as');
       [rest, groups] = peel(rest, 'to groups?');
       if (!['balanced', 'fastest', 'slowest', 'random'].includes(order)) {
         fail(node, `unknown order "${order}"`);
       }
-      const from = words(rest);
-      if (from.some((r) => !ROUND.test(r)))
-        fail(node, "can't read this assign");
+      const role = /^(judge|scrambler|runner)$/.test(as) ? `${as}s` : as;
+      if (
+        !['competitor', ...ROLES].includes(role) &&
+        !/^staff-[\w-]+$/.test(role)
+      ) {
+        fail(node, `unknown role "${as}"`);
+      }
+
+      // Comma separated: rounds, "team <name>", or a person's name or WCA ID
+      const from = [];
+      const teams = [];
+      const people = [];
+      for (const item of list(rest)) {
+        if (item.split(/\s+/).every((word) => ROUND.test(word)))
+          from.push(...item.split(/\s+/));
+        else if (item.startsWith('team ')) teams.push(item.slice(5).trim());
+        else people.push(item);
+      }
+
       const numbers = groups && words(groups).map(Number);
       if (numbers?.some((n) => !Number.isInteger(n) || n < 1)) {
         fail(node, 'groups must be numbers');
@@ -118,8 +149,24 @@ const roundRules = [
         line: node.line,
         ...round,
         order,
+        as: role,
         ...(from.length && { from }),
+        ...(teams.length && { teams }),
+        ...(people.length && { people }),
         ...(numbers && { groups: numbers }),
+        ...(on && { on: list(on) }),
+      });
+    },
+  ],
+  [
+    /^clear (groups|assignments)(?: on (.+))?$/,
+    (node, [what, on], { round, result }) => {
+      noChildren(node);
+      result.commands.push({
+        type: 'clear',
+        line: node.line,
+        ...round,
+        what,
         ...(on && { on: list(on) }),
       });
     },
@@ -150,6 +197,7 @@ const roundRules = [
         need,
         sources: [],
         exclude: [],
+        excludeTeams: [],
         ...(on && { on: list(on) }),
       };
       apply(node.children, staffRules, cmd);
@@ -186,9 +234,18 @@ const roundRules = [
 
 const topRules = [
   [
+    /^competition (\w+)$/,
+    (node, [id], result) => {
+      noChildren(node);
+      if (result.competition) fail(node, 'competition set twice');
+      result.competition = id;
+    },
+  ],
+  [
     /^team (.+?): (.+)$/,
     (node, [name, members], result) => {
       noChildren(node);
+      if (name === 'newcomers') fail(node, '"newcomers" is built in');
       if (result.teams[name]) fail(node, 'team defined twice');
       result.teams[name] = list(members);
     },

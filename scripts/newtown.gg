@@ -1,0 +1,52 @@
+// https://www.worldcubeassociation.org/oauth/authorize?client_id=4WQSNasuniMnyjq9NokTre7JYRw7Mh8nsHSMr-YWUBs&redirect_uri=urn:ietf:wg:oauth:2.0:oob&response_type=token&scope=manage_competitions
+
+competition NewtownNewEvent2027
+room Newtown Park Function Room
+
+team core: Jack Maddigan, Alex Asbery, Liam Wadek
+
+round 333-r1
+  make 3 groups
+  assign order balanced
+  stations random 
+  staff 2 scramblers 10 judges
+    from previous group
+    not from team core
+    not from newcomers
+    scramblers under 15s
+  
+round 222-r1
+  make 3 groups
+  assign order balanced
+  stations random
+  staff 2 scramblers 10 judges
+    from previous group
+    not from team core
+    not from newcomers
+    scramblers under 5s
+
+round 333bf-r1
+  make 2 groups
+  assign order fastest
+  stations random
+  staff 1 scramblers 5 judges
+    from previous group
+    not from team core
+
+round skewb-r1
+  make 2 groups
+  assign order balanced
+  stations random
+  staff 2 scramblers 10 judges
+    from previous group
+    not from newcomers
+    not from team core
+    scramblers under 8s
+
+round fto-r1
+  make 2 groups
+  assign order balanced
+  stations random
+  staff 2 scramblers 10 judges
+    from previous group
+    not from team core

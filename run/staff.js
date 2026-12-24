@@ -1,13 +1,6 @@
-import { allRooms } from '../wcif.js';
+import { allRooms, CODES, teamMembers } from '../wcif.js';
 import { targets } from './make.js';
 import { peopleIn, BY_SINGLE } from './assign.js';
-
-const CODES = {
-  scramblers: 'staff-scrambler',
-  judges: 'staff-judge',
-  runners: 'staff-runner',
-  data: 'staff-dataentry',
-};
 
 const eventOf = (activity) => activity.activityCode.split('-')[0];
 const stageOf = (group) => group.name.replace(/ \d+$/, '');
@@ -71,40 +64,38 @@ export function staff(wcif, roomDefs, cmd, teams) {
     !p.assignments.some(
       (a) => byId.has(a.activityId) && overlaps(byId.get(a.activityId), group),
     );
-  const load = (p) =>
-    p.assignments.filter((a) => a.assignmentCode.startsWith('staff-')).length;
+  // Staff jobs per competing job: the lowest gets picked first. On a tie,
+  // whoever competes more goes first.
+  const jobs = (p, test) =>
+    p.assignments.filter((a) => test(a.assignmentCode)).length;
+  const staffed = (p) => jobs(p, (code) => code.startsWith('staff-'));
+  const competed = (p) => jobs(p, (code) => code === 'competitor');
+  const ratio = (p) => staffed(p) / Math.max(competed(p), 1);
+  const fairness = (a, b) => ratio(a) - ratio(b) || competed(b) - competed(a);
 
-  const excluded = new Set(cmd.exclude.flatMap((r) => peopleIn(wcif, r)));
+  const excluded = new Set([
+    ...cmd.exclude.flatMap((r) => peopleIn(wcif, r)),
+    ...cmd.excludeTeams.flatMap((name) =>
+      teamMembers(wcif, teams, name, warnings),
+    ),
+  ]);
   const inRound = new Set(peopleIn(wcif, cmd.round));
 
   const limit = cmd.scramblerLimit;
   const canScramble = (p) => {
     if (!limit) return true;
     const type = BY_SINGLE.includes(limit.event) ? 'single' : 'average';
-    const best = p.personalBests?.find(
+    const pb = p.personalBests?.find(
       (b) => b.eventId === limit.event && b.type === type,
-    )?.best;
+    );
+    const best = pb?.value ?? pb?.best;
     return best > 0 && best < limit.seconds * 100;
   };
-
-  function team(name) {
-    const members = teams[name];
-    if (!members) throw new Error(`there's no team "${name}"`);
-    const found = members.map((member) => {
-      const person = wcif.persons.find(
-        (p) =>
-          p.wcaId === member || p.name.toLowerCase() === member.toLowerCase(),
-      );
-      if (!person) warnings.add(`nobody matches "${member}" in team ${name}`);
-      return person;
-    });
-    return new Set(found.filter(Boolean));
-  }
 
   // Returns a test for whether a person can come from this source
   function matcher(source, { activity, room, timeZone }) {
     if (source.type === 'team') {
-      const members = team(source.name);
+      const members = new Set(teamMembers(wcif, teams, source.name, warnings));
       return (p) => members.has(p);
     }
     if (source.type === 'previousGroup') {
@@ -146,7 +137,7 @@ export function staff(wcif, roomDefs, cmd, teams) {
         .filter(
           (p) => !excluded.has(p) && match(p) && isFree(p, group.activity),
         )
-        .sort((a, b) => load(a) - load(b));
+        .sort(fairness);
       for (const p of pool) {
         // scramblers are filled first, as fewer people can do it
         const role = [...roles]
